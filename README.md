@@ -60,6 +60,7 @@ one GPU, or the CPU. `src/blackwell_ita/distributed.py` makes that choice.
 | `score-proxy` | One proxy's preferences on the test and paper pools                                              | GPU                      |
 | `results`     | Result tables for one split (`--split test` or `paper`), uploaded and printed                    | CPU only                 |
 | `rob`         | RoB sweep over local proxy and gold NPZs, written as CSV to stdout                               | CPU only, no hub access  |
+| `objection`   | Objection-blindness experiment over local proxy and gold NPZs (see below)                        | CPU only, no hub access  |
 | `sync`        | Uploads what offline jobs wrote to `$BLACKWELL_ITA_LOCAL_HUB`, then caches every run's model weights and hub files for them | Internet |
 | `jobs`        | A run's Slurm jobs, or the smoke jobs, one a line, for `slurm/submit.sh`                         | Nothing                  |
 | `smoke`       | A few full-length training steps and a scoring batch for one model, measuring GPU memory         | GPU                      |
@@ -105,6 +106,63 @@ hf repos delete-files blackwell-ita/reward-models \
 
 Changing a setting a model learns from, in `runs.py`, retrains it the same
 way, with nothing to delete.
+
+## Objection blindness
+
+When does RoB pay for its hedging on real pools? This experiment gives the
+proxy one realistic failure: it misses the strong objections of the
+participant who disagrees most with the rest of their group (the
+dissenter). The gold and the other participants' proxy preferences stay as
+they are. Wherever the dissenter's gold preference is further than 0.2 from
+1/2, their proxy preference moves to 1/2 + (1 − s)(p − 1/2): severity s = 1
+flattens it to indifference, s = 2 inverts it. Every method selects on the
+blinded pairwise proxy and is graded on the gold. RoB's per-participant
+budget is the RMS disagreement between the blinded proxy and the unblinded
+Bradley-Terry proxy, so it uses no gold.
+
+```sh
+uv run blackwell-ita objection proxy_test_qwen3_4b_pairwise.npz \
+    --other proxy_test_qwen3_4b_bradley_terry.npz --gold gold_test.npz
+```
+
+Gold Nash welfare (worst opponent, at most 1/2), `gemma` run, test split,
+100 questions:
+
+| Severity | max mean win rate | maximin | Blackwell (orthant) | robust Nash | RoB   |
+| -------- | ----------------- | ------- | ------------------- | ----------- | ----- |
+| 0        | 0.492             | 0.490   | 0.480               | 0.494       | 0.383 |
+| 1        | 0.488             | 0.432   | 0.480               | 0.494       | 0.393 |
+| 1.5      | 0.482             | 0.377   | 0.403               | 0.492       | 0.393 |
+| 2        | 0.473             | 0.324   | 0.354               | 0.489       | 0.393 |
+
+RoB minus each method, with 95% paired bootstrap intervals, and the questions
+where RoB's group win rates against a uniform opponent Lorenz-dominate the
+method's, against the reverse:
+
+| Severity | vs maximin                      | vs Blackwell                    | vs robust Nash                  |
+| -------- | ------------------------------- | ------------------------------- | ------------------------------- |
+| 0        | −0.107 [−0.112, −0.102]; 0 / 100 | −0.097 [−0.103, −0.092]; 0 / 94 | −0.111 [−0.116, −0.107]; 0 / 100 |
+| 1        | −0.040 [−0.050, −0.029]; 15 / 74 | −0.087 [−0.093, −0.081]; 0 / 99 | −0.101 [−0.106, −0.095]; 0 / 100 |
+| 1.5      | +0.016 [+0.001, +0.032]; 45 / 43 | −0.011 [−0.016, −0.006]; 79 / 12 | −0.099 [−0.105, −0.093]; 0 / 99 |
+| 2        | +0.068 [+0.053, +0.083]; 73 / 15 | +0.039 [+0.033, +0.044]; 98 / 1 | −0.096 [−0.103, −0.090]; 0 / 99 |
+
+The paper split (100 questions) agrees: every welfare entry is within about
+0.02 of the test split's, and every sign and dominance pattern holds.
+
+- **The egalitarian selectors collapse and RoB does not.** Maximin and the
+  Blackwell orthant chase the participant the proxy wrongly thinks is easy to
+  please. Once the objections are inverted, RoB beats both on welfare and
+  Lorenz-dominates them on most questions.
+- **Robust Nash is barely hurt and beats RoB everywhere.** A geometric mean
+  over four participants dilutes one corrupted participant, and every pool
+  has a statement all four accept.
+- **RoB wins by spreading, not by finding the dissenter.** At this budget it
+  puts weight on all 24 candidates, so its welfare is the same at every
+  severity. The budget is too large: RoB's adversary can concentrate the
+  whole RMS budget on the chosen candidate's comparisons, but real error is
+  spread evenly.
+- **The real proxies are far from this regime.** They recover 93–99% of the
+  gold's objections, roughly severity 0.1.
 
 ## Artifacts on the hub
 
@@ -254,8 +312,9 @@ candidate pools and training pairs; `batches.py`, `models.py` and
 `training.py` train a reward model on them, placed by `distributed.py`;
 `scoring.py` turns a trained model into preference tensors. `selection.py`
 picks a mixture over a pool from a tensor, and `evaluation.py` grades it on
-the gold; `rob.py` is the RoB sweep. `hub.py` keeps every file on the hub,
-with its provenance.
+the gold; `rob.py` is the RoB sweep and `objection.py` the
+objection-blindness experiment. `hub.py` keeps every file on the hub, with its
+provenance.
 
 The checks CI runs:
 

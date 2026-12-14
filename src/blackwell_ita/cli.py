@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from blackwell_ita import distributed, hub, pipeline, rob
+from blackwell_ita import distributed, hub, objection, pipeline, rob
 from blackwell_ita.runs import CONFIGURATIONS, RUNS, smoke_jobs, stage_jobs
 
 
@@ -60,6 +60,19 @@ tensor must use the same group and candidate order in both files.
 Each CSV row scores one policy against all opponents in both panels.
 By default, --alpha sweeps absolute RMS error budgets in probability units.
 Supply --epsilon or --epsilon-file to scale the grid by a calibrated base budget.
+"""
+
+
+OBJECTION_DESCRIPTION = """Blind a proxy to one participant's strong objections and
+compare the methods that select on it, graded on the gold.
+
+    uv run blackwell-ita objection proxy.npz --other other.npz --gold gold.npz
+
+The three local NPZs are keyed by question ID, in the same group and candidate
+order. The second proxy sets RoB's error budget and is not blinded. Prints, per
+severity and method, the mean gold Nash welfare and worst group win rate, and
+how many questions RoB's group win rates Lorenz-dominate the method's
+(rob_dominates) or the reverse (rob_dominated).
 """
 
 
@@ -140,7 +153,40 @@ def build_parser() -> argparse.ArgumentParser:
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
     )
+    add_objection_arguments(
+        subcommands.add_parser(
+            "objection",
+            help="Blind a proxy NPZ to one participant's objections, grade on the gold",
+            description=OBJECTION_DESCRIPTION,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+    )
     return parser
+
+
+def add_objection_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("proxy", type=Path, metavar="PROXY.npz", help="Proxy to blind")
+    parser.add_argument(
+        "--other",
+        required=True,
+        type=Path,
+        metavar="OTHER.npz",
+        help="Second proxy, which sets RoB's error budget",
+    )
+    parser.add_argument(
+        "--gold", required=True, type=Path, metavar="GOLD.npz", help="Local gold NPZ"
+    )
+    parser.add_argument(
+        "--severity",
+        nargs="+",
+        type=float,
+        default=objection.SEVERITIES,
+        help="0 is the real proxy, 1 flattens the objections, 2 inverts them",
+    )
+    parser.add_argument("--question", nargs="+", help="Limit to these NPZ keys")
+    parser.add_argument(
+        "--rows", type=Path, metavar="ROWS.csv", help="Also save the per-question rows"
+    )
 
 
 def add_rob_arguments(parser: argparse.ArgumentParser) -> None:
@@ -228,6 +274,22 @@ def run_rob(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         parser.error(str(error))
 
 
+def run_objection(args: argparse.Namespace, parser: argparse.ArgumentParser) -> str:
+    """The objection-blindness summary over local NPZs."""
+    try:
+        proxy, other, gold = (
+            load_npz(path) for path in (args.proxy, args.other, args.gold)
+        )
+        rows = objection.objection_rows(
+            proxy, other, gold, args.question or sorted(proxy), args.severity
+        )
+    except (OSError, KeyError, ValueError) as error:
+        parser.error(str(error))
+    if args.rows is not None:
+        rows.to_csv(args.rows, index=False)
+    return objection.summary(rows).to_string(index=False, float_format="%.3f")
+
+
 METRIC_COLUMNS = ["split", "loss", "decisive_accuracy", "decisive_count"]
 
 
@@ -254,6 +316,8 @@ def run_command(
         case "rob":
             run_rob(args, parser)
             return None
+        case "objection":
+            return run_objection(args, parser)
         case "data":
             data = pipeline.build_data()
             return (
